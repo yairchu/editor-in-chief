@@ -20,8 +20,8 @@ if [ "$1" == "" ] || [ "$1" == "--help" ]; then
     echo "Usage: $0 [--wait] [+line[:column]] <file>[:line[:column]]"
     echo
     echo "editor-in-chief.sh opens the file in Xcode if it is in an open Xcode project,"
-    echo "otherwise it opens the file in Visual Studio Code."
-    echo "Xcode supports line selection; Visual Studio Code supports line and column."
+    echo "then in Visual Studio Code if the project is open there, or in Fresh."
+    echo "Xcode supports line selection. Visual Studio Code and Fresh support line and column."
     echo "Use --wait to wait until the file is closed before returning."
     exit 1
 fi
@@ -81,9 +81,85 @@ while IFS= read -r proj_file; do
     fi
 done <<< "$open_xcode_projects"
 
+position="$abs_file_path"
 if [[ -n "$line" ]]; then
-    position="$abs_file_path:$line"
+    position="$position:$line"
     [[ -z "$column" ]] || position="$position:$column"
-    exec code "${wait_args[@]}" --goto "$position"
 fi
-exec code "${wait_args[@]}" "$abs_file_path"
+
+project_dir=$(dirname "$abs_file_path")
+git_root=$(git -C "$project_dir" rev-parse --show-toplevel 2>/dev/null) &&
+    project_dir=$(realpath "$git_root")
+
+if command -v code >/dev/null && pgrep -f '/Visual Studio Code\.app/Contents/MacOS/' >/dev/null; then
+    # The configured title exposes a full path in the live local workspace
+    # section of --status. Folder basenames alone cannot identify a project.
+    while IFS= read -r status_line; do
+        if [[ "$status_line" == "|  Window ("*" [editor-in-chief: $project_dir])" ]]; then
+            if [[ -n "$line" ]]; then
+                exec code --reuse-window "${wait_args[@]}" --goto "$position"
+            fi
+            exec code --reuse-window "${wait_args[@]}" "$abs_file_path"
+        fi
+    done < <(code --status 2>/dev/null)
+fi
+
+cd "$project_dir" || exit 1
+if ! command -v cmux >/dev/null; then
+    exec fresh "${wait_args[@]}" "$position"
+fi
+fresh_bin=$(command -v fresh) || { echo "Fresh is required on PATH" >&2; exit 1; }
+
+# Use one named daemon per canonical project directory, including worktrees.
+digest=$(printf '%s' "$project_dir" | shasum -a 256) || exit 1
+session="eci-${digest:0:20}"
+state_dir="$HOME/Library/Caches/editor-in-chief"
+(umask 077; mkdir -p "$state_dir") || exit 1
+pane_file="$state_dir/$session"
+lock_file="$pane_file.lock"
+
+# Serialize pane creation, then release the lock before any --wait request.
+deadline=$((SECONDS + 15))
+until shlock -p "$$" -f "$lock_file"; do
+    if (( SECONDS >= deadline )); then
+        echo "Timed out waiting for another Fresh launch in $project_dir" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+trap 'rm -f "$lock_file"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+daemon_running() {
+    fresh --cmd daemon list | grep -Fxq "  $session"
+}
+
+if ! { read -r workspace surface < "$pane_file" &&
+    daemon_running &&
+    cmux focus-panel --workspace "$workspace" --panel "$surface" >/dev/null 2>&1; } 2>/dev/null; then
+    # cmux runs the initial command through a shell. Quote each path as a
+    # literal shell word, including any single quotes.
+    shell_quote() {
+        local escaped="'\\''"
+        printf "'%s'" "${1//\'/$escaped}"
+    }
+    launch="cd $(shell_quote "$project_dir") && exec $(shell_quote "$fresh_bin") -a $session"
+    pane=$(cmux --json --id-format uuids new-split right --focus true --command "$launch") || exit 1
+    workspace=$(printf '%s' "$pane" | plutil -extract workspace_id raw -o - -) || exit 1
+    surface=$(printf '%s' "$pane" | plutil -extract surface_id raw -o - -) || exit 1
+    printf '%s %s\n' "$workspace" "$surface" > "$pane_file" || exit 1
+
+    deadline=$((SECONDS + 15))
+    until daemon_running; do
+        if (( SECONDS >= deadline )); then
+            echo "Fresh did not start in the new cmux pane for $project_dir" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+fi
+
+rm -f "$lock_file" || exit 1
+trap - EXIT INT TERM
+exec fresh --cmd daemon open-file "$session" "$position" "${wait_args[@]}"

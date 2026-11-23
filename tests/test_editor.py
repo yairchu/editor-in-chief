@@ -16,26 +16,35 @@ class EditorRoutingTests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         commands = {
-            "pgrep": '#!/bin/bash\n[[ "$*" == "-x Xcode" ]] || exit 2\nexit "${TEST_XCODE_RUNNING:-0}"\n',
+            "pgrep": '#!/bin/bash\ncase "$1" in\n-x) exit "$TEST_XCODE_RUNNING" ;;\n-f) exit "$TEST_CODE_RUNNING" ;;\nesac\n',
             "osascript": '#!/bin/bash\ntouch "$TEST_QUERY_LOG"\nprintf "%s\\n" "$TEST_PROJECTS"\n',
             "xed": '#!/bin/bash\nprintf "xed\\n"; printf "%s\\n" "$@"; exit "${TEST_EXIT:-0}"\n',
-            "code": '#!/bin/bash\nprintf "code\\n"; printf "%s\\n" "$@"; exit "${TEST_EXIT:-0}"\n',
+            "fresh": '#!/bin/bash\nprintf "fresh\\n"; printf "%s\\n" "$@"; exit "$TEST_EXIT"\n',
+            "code": '#!/bin/bash\nif [[ "$1" == --status ]]; then printf "%s\\n" "$TEST_CODE_STATUS"; exit; fi\n[[ "$1" == --reuse-window ]] || exit 2\nshift\nprintf "code\\n"; printf "%s\\n" "$@"; exit "$TEST_EXIT"\n',
         }
         for name, contents in commands.items():
             command = self.bin / name
             command.write_text(contents)
             command.chmod(0o755)
 
-    def check_route(self, projects, target, editor, exit_code=0, suffix="", expected_args=None, wait=False, prefix_args=(), xcode_running=True):
+    def check_route(self, projects, target, editor, exit_code=0, suffix="", expected_args=None, wait=False, prefix_args=(), xcode_running=True, code_project=None):
         project_paths = [self.root / project for project in projects]
         for project in project_paths:
             project.mkdir(parents=True, exist_ok=True)
         target_path = self.root / target
         target_path.parent.mkdir(parents=True, exist_ok=True)
         target_path.touch()
+        if editor == "code" and code_project is None:
+            code_project = target_path.parent.relative_to(self.root)
         env = dict(
             os.environ,
-            PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
+            PATH=f"{self.bin}:/usr/bin:/bin",
+            HOME=str(self.root),
+            TEST_CODE_RUNNING="0" if code_project is not None else "1",
+            TEST_CODE_STATUS=(
+                f"|  Window (main.cpp — App [editor-in-chief: {self.root / code_project}])"
+                if code_project is not None else ""
+            ),
             TEST_PROJECTS="\n".join(map(str, project_paths)),
             TEST_EXIT=str(exit_code),
             TEST_XCODE_RUNNING="0" if xcode_running else "1",
@@ -121,7 +130,7 @@ class EditorRoutingTests(unittest.TestCase):
         self.check_route([], "App/name:part", "code")
 
     def test_spaces_in_project_path_do_not_match_unrelated_files(self):
-        self.check_route(["My Project/App.xcodeproj"], "Other/main.cpp", "code")
+        self.check_route(["My Project/App.xcodeproj"], "Other/main.cpp", "fresh")
 
     def test_spaces_and_commas_in_multiple_project_paths(self):
         self.check_route(
@@ -130,7 +139,7 @@ class EditorRoutingTests(unittest.TestCase):
         )
 
     def test_sibling_with_shared_prefix(self):
-        self.check_route(["App/App.xcodeproj"], "AppOther/main.cpp", "code")
+        self.check_route(["App/App.xcodeproj"], "AppOther/main.cpp", "fresh")
 
     def test_juce_project(self):
         self.check_route(["App/Builds/MacOSX/App.xcodeproj"], "App/Source/main.cpp", "xed")
@@ -139,7 +148,7 @@ class EditorRoutingTests(unittest.TestCase):
         self.check_route(["App/build/App.xcodeproj"], "App/src/main.cpp", "xed")
 
     def test_no_projects(self):
-        self.check_route([], "App/main.cpp", "code")
+        self.check_route([], "App/main.cpp", "fresh")
 
     def test_xcode_not_running_skips_project_query(self):
         self.check_route(
@@ -151,6 +160,76 @@ class EditorRoutingTests(unittest.TestCase):
             [], "App/main.cpp", "code", xcode_running=False, wait=True,
             suffix=":42:5", expected_args=["--goto", "{path}:42:5"],
         )
+
+    def test_unrelated_vscode_project_with_same_name(self):
+        self.check_route([], "other/App/main.cpp", "fresh", code_project="first/App")
+
+    def test_fresh_position_and_wait_without_cmux(self):
+        self.check_route(
+            [], "App/main.cpp", "fresh", wait=True, suffix=":42:5",
+            expected_args=["{path}:42:5"],
+        )
+
+    def test_fresh_creates_and_reuses_project_pane(self):
+        project = self.root / "Bob's Project"
+        project.mkdir()
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        first = project / "one.txt"
+        second = project / "src" / "two.txt"
+        second.parent.mkdir()
+        first.touch()
+        second.touch()
+        log = self.root / "calls"
+        for name, contents in {
+            "cmux": """#!/bin/bash
+case "$1" in
+    --json)
+        printf 'split\n' >> "$TEST_LOG"
+        /bin/sh -c "${!#}" || exit
+        echo '{"workspace_id":"workspace-id","surface_id":"surface-id"}'
+        ;;
+    focus-panel)
+        printf '%s\n' "$*" >> "$TEST_LOG"
+        [[ ! -e "$TEST_LOG.stale-pane" ]]
+        ;;
+esac
+""",
+            "fresh": """#!/bin/bash
+case "$1 $2 $3" in
+    '-a '*) printf '%s' "$2" > "$TEST_LOG.daemon"
+            printf 'attach %s\n' "$PWD" >> "$TEST_LOG" ;;
+    '--cmd daemon list') [[ ! -e "$TEST_LOG.daemon" ]] ||
+                                printf '  %s\n' "$(cat "$TEST_LOG.daemon")" ;;
+    '--cmd daemon open-file') [[ "$4" == "$(cat "$TEST_LOG.daemon")" ]] || exit 2
+                             shift 4
+                             printf 'open %s\n' "$@" >> "$TEST_LOG" ;;
+esac
+""",
+        }.items():
+            command = self.bin / name
+            command.write_text(contents)
+            command.chmod(0o755)
+        env = dict(
+            os.environ, HOME=str(self.root),
+            PATH=f"{self.bin}:/usr/bin:/bin",
+            TEST_XCODE_RUNNING="1", TEST_CODE_RUNNING="1", TEST_LOG=str(log),
+        )
+        def run_editor(*args):
+            subprocess.run([str(SCRIPT), *args], env=env, check=True, timeout=5)
+
+        run_editor(str(first))
+        run_editor("--wait", f"{second}:7:3")
+        self.assertEqual(log.read_text().splitlines(), [
+            "split", f"attach {project}", f"open {first}",
+            "focus-panel --workspace workspace-id --panel surface-id",
+            f"open {second}:7:3", "open --wait",
+        ])
+
+        Path(f"{log}.stale-pane").touch()
+        run_editor(str(first))
+        self.assertEqual(log.read_text().splitlines()[-3:], [
+            "split", f"attach {project}", f"open {first}",
+        ])
 
     def test_project_paths_are_resolved_like_file_paths(self):
         (self.root / "Actual").mkdir()

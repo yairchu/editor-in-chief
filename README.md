@@ -1,18 +1,36 @@
 # editor-in-chief
 
-Open files in Xcode when they belong to an open Xcode project, otherwise in
-Visual Studio Code. Recognizes CMake `build` and JUCE `Builds/MacOSX` layouts.
-When Xcode isn't running, files open directly in VS Code without launching Xcode.
-Requires macOS and the `xed`, `code`, and `realpath` commands. Check that they
-are available:
+On macOS, open files in Xcode when they belong to an open Xcode project, then
+in VS Code when the project is already open there, and otherwise in Fresh.
+Xcode detection recognizes CMake `build` and JUCE `Builds/MacOSX` layouts.
+For VS Code and Fresh, a project's identity is the Git worktree root or, for
+files outside Git, the file's containing directory.
+
+With the cmux CLI on PATH, the launcher starts Fresh in a new split and focuses
+that split on subsequent opens for the same project. Pane reuse applies to
+Fresh sessions launched by this script. Without the cmux CLI, Fresh opens in
+the current terminal. Check the available commands with:
 
 ```sh
-command -v xed code realpath
+command -v xed code fresh cmux realpath
 ```
 
 If `code` is missing, open VS Code's Command Palette and run
 **Shell Command: Install 'code' command in PATH**. The `xed` command comes with
 Xcode; make sure Xcode is installed and its command-line tools are configured.
+
+### VS Code setup
+
+Set `window.title` in VS Code's user settings to include the project path.
+This allows the launcher to identify a live local folder window by its full
+path even when two projects have the same name. Open the project root as a
+folder in VS Code.
+
+```json
+{
+  "window.title": "${dirty}${activeEditorShort}${separator}${rootName} [editor-in-chief: ${rootPath}]"
+}
+```
 
 ## Install
 
@@ -61,9 +79,10 @@ file, as passed by tools such as `git-mediate`:
 editor-in-chief +42 path/to/file.cpp
 ```
 
-It selects the line in Xcode, or the line and column in VS Code. By default,
-the script returns after opening the file. Pass `--wait` before the file argument
-to wait until the file is closed:
+It selects the line in Xcode, or the line and column in VS Code and Fresh.
+With a GUI editor or cmux, the script returns after opening the file. Pass
+`--wait` before the file argument to wait until the file is closed. When Fresh
+runs in the current terminal, the script returns when Fresh exits.
 
 ```sh
 editor-in-chief --wait path/to/file.cpp:42:5
@@ -90,7 +109,7 @@ Otherwise, trailing numeric components are interpreted as a position.
 
 ## Tests
 
-Run the routing tests without launching either editor:
+Run the routing tests with stub editors and cmux:
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
