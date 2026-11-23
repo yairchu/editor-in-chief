@@ -170,7 +170,7 @@ class EditorRoutingTests(unittest.TestCase):
             expected_args=["{path}:42:5"],
         )
 
-    def test_fresh_creates_and_reuses_project_pane(self):
+    def test_fresh_creates_and_reuses_project_tab(self):
         project = self.root / "Bob's Project"
         project.mkdir()
         subprocess.run(["git", "init", "-q", str(project)], check=True)
@@ -184,13 +184,14 @@ class EditorRoutingTests(unittest.TestCase):
             "cmux": """#!/bin/bash
 case "$1" in
     --json)
-        printf 'split\n' >> "$TEST_LOG"
+        [[ $# == 8 && "${*:2:6}" == "--id-format uuids new-surface --focus true --command" ]] || exit 2
+        printf 'tab\n' >> "$TEST_LOG"
         /bin/sh -c "${!#}" || exit
         echo '{"workspace_id":"workspace-id","surface_id":"surface-id"}'
         ;;
     focus-panel)
         printf '%s\n' "$*" >> "$TEST_LOG"
-        [[ ! -e "$TEST_LOG.stale-pane" ]]
+        [[ ! -e "$TEST_LOG.stale-tab" ]]
         ;;
 esac
 """,
@@ -220,15 +221,15 @@ esac
         run_editor(str(first))
         run_editor("--wait", f"{second}:7:3")
         self.assertEqual(log.read_text().splitlines(), [
-            "split", f"attach {project}", f"open {first}",
+            "tab", f"attach {project}", f"open {first}",
             "focus-panel --workspace workspace-id --panel surface-id",
             f"open {second}:7:3", "open --wait",
         ])
 
-        Path(f"{log}.stale-pane").touch()
+        Path(f"{log}.stale-tab").touch()
         run_editor(str(first))
         self.assertEqual(log.read_text().splitlines()[-3:], [
-            "split", f"attach {project}", f"open {first}",
+            "tab", f"attach {project}", f"open {first}",
         ])
 
     def test_project_paths_are_resolved_like_file_paths(self):

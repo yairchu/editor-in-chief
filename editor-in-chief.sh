@@ -115,10 +115,10 @@ digest=$(printf '%s' "$project_dir" | shasum -a 256) || exit 1
 session="eci-${digest:0:20}"
 state_dir="$HOME/Library/Caches/editor-in-chief"
 (umask 077; mkdir -p "$state_dir") || exit 1
-pane_file="$state_dir/$session"
-lock_file="$pane_file.lock"
+tab_file="$state_dir/$session"
+lock_file="$tab_file.lock"
 
-# Serialize pane creation, then release the lock before any --wait request.
+# Serialize tab creation, then release the lock before any --wait request.
 deadline=$((SECONDS + 15))
 until shlock -p "$$" -f "$lock_file"; do
     if (( SECONDS >= deadline )); then
@@ -135,7 +135,7 @@ daemon_running() {
     fresh --cmd daemon list | grep -Fxq "  $session"
 }
 
-if ! { read -r workspace surface < "$pane_file" &&
+if ! { read -r workspace surface < "$tab_file" &&
     daemon_running &&
     cmux focus-panel --workspace "$workspace" --panel "$surface" >/dev/null 2>&1; } 2>/dev/null; then
     # cmux runs the initial command through a shell. Quote each path as a
@@ -145,15 +145,15 @@ if ! { read -r workspace surface < "$pane_file" &&
         printf "'%s'" "${1//\'/$escaped}"
     }
     launch="cd $(shell_quote "$project_dir") && exec $(shell_quote "$fresh_bin") -a $session"
-    pane=$(cmux --json --id-format uuids new-split right --focus true --command "$launch") || exit 1
-    workspace=$(printf '%s' "$pane" | plutil -extract workspace_id raw -o - -) || exit 1
-    surface=$(printf '%s' "$pane" | plutil -extract surface_id raw -o - -) || exit 1
-    printf '%s %s\n' "$workspace" "$surface" > "$pane_file" || exit 1
+    tab=$(cmux --json --id-format uuids new-surface --focus true --command "$launch") || exit 1
+    workspace=$(printf '%s' "$tab" | plutil -extract workspace_id raw -o - -) || exit 1
+    surface=$(printf '%s' "$tab" | plutil -extract surface_id raw -o - -) || exit 1
+    printf '%s %s\n' "$workspace" "$surface" > "$tab_file" || exit 1
 
     deadline=$((SECONDS + 15))
     until daemon_running; do
         if (( SECONDS >= deadline )); then
-            echo "Fresh did not start in the new cmux pane for $project_dir" >&2
+            echo "Fresh did not start in the new cmux tab for $project_dir" >&2
             exit 1
         fi
         sleep 0.1
