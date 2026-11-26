@@ -70,6 +70,10 @@ remove that copy before creating the symlink.
 editor-in-chief path/to/file.cpp:42:5
 ```
 
+Run `editor-in-chief .` to open the current folder in Fresh, or pass another
+directory to open it as a workspace. With cmux, reopening the same folder
+focuses its existing tab.
+
 You can open a new file by passing its path. If its parent directory is
 missing, the launcher opens the path in Fresh without creating directories.
 Fresh uses the Git worktree that contains the nearest existing directory,

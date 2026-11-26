@@ -201,6 +201,24 @@ class EditorRoutingTests(unittest.TestCase):
             expected_args=["{path}:42:5"],
         )
 
+    def test_dot_opens_current_folder_in_fresh_without_cmux(self):
+        folder = self.root / "repo" / "nested folder"
+        folder.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(folder.parent)], check=True)
+        (self.bin / "fresh").write_text('#!/bin/bash\nprintf "%s\\n" "$PWD" "$@"\n')
+        env = dict(
+            os.environ, HOME=str(self.root), PATH=f"{self.bin}:/usr/bin:/bin",
+            TEST_XCODE_RUNNING="0", TEST_CODE_RUNNING="0",
+            TEST_PROJECTS=str(folder.parent / "App.xcodeproj"),
+            TEST_QUERY_LOG=str(self.root / "xcode-query"),
+        )
+        result = subprocess.run(
+            [str(SCRIPT), "."], cwd=folder, env=env, check=True, text=True,
+            capture_output=True,
+        )
+        self.assertEqual(result.stdout.splitlines(), [str(folder), str(folder)])
+        self.assertFalse((self.root / "xcode-query").exists())
+
     def test_fresh_creates_and_reuses_project_tab(self):
         project = self.root / "Bob's Project"
         project.mkdir()
@@ -261,6 +279,16 @@ esac
         run_editor(str(first))
         self.assertEqual(log.read_text().splitlines()[-3:], [
             "tab", f"attach {project}", f"open {first}",
+        ])
+
+        Path(f"{log}.stale-tab").unlink()
+        folder = second.parent
+        log.write_text("")
+        subprocess.run([str(SCRIPT), "."], cwd=folder, env=env, check=True, timeout=5)
+        run_editor(str(folder))
+        self.assertEqual(log.read_text().splitlines(), [
+            "tab", f"attach {folder}",
+            "focus-panel --workspace workspace-id --panel surface-id",
         ])
 
     def test_project_paths_are_resolved_like_file_paths(self):

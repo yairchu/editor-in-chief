@@ -18,9 +18,11 @@ done
 
 if [ "$1" == "" ] || [ "$1" == "--help" ]; then
     echo "Usage: $0 [--wait] [+line[:column]] <file>[:line[:column]]"
+    echo "       $0 <directory>"
     echo
     echo "editor-in-chief.sh opens the file in Xcode if it is in an open Xcode project,"
     echo "then in Visual Studio Code if the project is open there, or in Fresh."
+    echo "Directory arguments open a Fresh workspace."
     echo "Xcode supports line selection. Visual Studio Code and Fresh support line and column."
     echo "Use --wait to wait until the file is closed before returning."
     exit 1
@@ -56,11 +58,19 @@ else
     fi
     abs_file_path="${project_dir%/}$missing_path"
 fi
-file_dir=$(dirname -- "$abs_file_path")
+if [[ -d "$abs_file_path" ]]; then
+    directory_arg=true
+    project_dir="$abs_file_path"
+else
+    directory_arg=false
+    file_dir=$(dirname -- "$abs_file_path")
+    git_root=$(git -C "$project_dir" rev-parse --show-toplevel 2>/dev/null) &&
+        project_dir=$(realpath "$git_root")
+fi
 
 open_xcode_projects=""
 # Querying Xcode through AppleScript can launch it, so check its process first.
-if [[ -d "$file_dir" ]] && pgrep -x Xcode >/dev/null; then
+if ! $directory_arg && [[ -d "$file_dir" ]] && pgrep -x Xcode >/dev/null; then
     open_xcode_projects=$( osascript -e '
 tell application "Xcode"
     set res to {}
@@ -104,15 +114,12 @@ while IFS= read -r proj_file; do
 done <<< "$open_xcode_projects"
 
 position="$abs_file_path"
-if [[ -n "$line" ]]; then
+if ! $directory_arg && [[ -n "$line" ]]; then
     position="$position:$line"
     [[ -z "$column" ]] || position="$position:$column"
 fi
 
-git_root=$(git -C "$project_dir" rev-parse --show-toplevel 2>/dev/null) &&
-    project_dir=$(realpath "$git_root")
-
-if [[ -d "$file_dir" ]] && command -v code >/dev/null && pgrep -f '/Visual Studio Code\.app/Contents/MacOS/' >/dev/null; then
+if ! $directory_arg && [[ -d "$file_dir" ]] && command -v code >/dev/null && pgrep -f '/Visual Studio Code\.app/Contents/MacOS/' >/dev/null; then
     # The configured title exposes a full path in the live local workspace
     # section of --status. Folder basenames alone cannot identify a project.
     while IFS= read -r status_line; do
@@ -183,4 +190,8 @@ fi
 
 rm -f "$lock_file" || exit 1
 trap - EXIT INT TERM
+if $directory_arg; then
+    # The workspace is already open in the focused tab.
+    exit 0
+fi
 exec fresh --cmd daemon open-file "$session" "$position" "${wait_args[@]}"
