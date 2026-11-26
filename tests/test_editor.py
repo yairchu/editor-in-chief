@@ -27,13 +27,14 @@ class EditorRoutingTests(unittest.TestCase):
             command.write_text(contents)
             command.chmod(0o755)
 
-    def check_route(self, projects, target, editor, exit_code=0, suffix="", expected_args=None, wait=False, prefix_args=(), xcode_running=True, code_project=None):
+    def check_route(self, projects, target, editor, exit_code=0, suffix="", expected_args=None, wait=False, prefix_args=(), xcode_running=True, code_project=None, new_file=False):
         project_paths = [self.root / project for project in projects]
         for project in project_paths:
             project.mkdir(parents=True, exist_ok=True)
         target_path = self.root / target
         target_path.parent.mkdir(parents=True, exist_ok=True)
-        target_path.touch()
+        if not new_file:
+            target_path.touch()
         if editor == "code" and code_project is None:
             code_project = target_path.parent.relative_to(self.root)
         env = dict(
@@ -62,6 +63,23 @@ class EditorRoutingTests(unittest.TestCase):
         else:
             expected_args = [arg.replace("{path}", str(target_path.resolve())) for arg in expected_args]
         self.assertEqual(result.stdout.splitlines(), [editor, *(["--wait"] if wait else []), *expected_args])
+        if new_file:
+            self.assertFalse(target_path.exists())
+
+    def test_new_file_routes_through_canonical_parent(self):
+        (self.root / "My Project").mkdir()
+        (self.root / "alias").symlink_to("My Project", target_is_directory=True)
+        for editor, projects, expected in [
+            ("xed", ["My Project/App.xcodeproj"], ["--line", "42", "--create", "{path}"]),
+            ("code", [], ["--goto", "{path}:42:5"]),
+            ("fresh", [], ["{path}:42:5"]),
+        ]:
+            with self.subTest(editor=editor):
+                self.check_route(
+                    projects, "alias/new file.cpp", editor, suffix=":42:5",
+                    expected_args=expected, wait=True, new_file=True,
+                    code_project="My Project" if editor == "code" else None,
+                )
 
     def test_optional_wait(self):
         for editor, projects in [("xed", ["App/App.xcodeproj"]), ("code", [])]:

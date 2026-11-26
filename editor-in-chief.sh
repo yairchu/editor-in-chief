@@ -38,7 +38,17 @@ if [[ -z "$line" && ! -e "$file" ]]; then
         line="${BASH_REMATCH[2]}"
     fi
 fi
-abs_file_path=$(realpath "$file") || exit 1
+if [[ -e "$file" || -L "$file" || "$file" == */ ]]; then
+    abs_file_path=$(realpath -- "$file") || exit 1
+else
+    # macOS realpath requires the final component to exist.
+    parent_dir=$(realpath -- "$(dirname -- "$file")") || exit 1
+    if [[ ! -d "$parent_dir" ]]; then
+        printf 'Not a directory: %s\n' "$parent_dir" >&2
+        exit 1
+    fi
+    abs_file_path="${parent_dir%/}/${file##*/}"
+fi
 
 open_xcode_projects=""
 # Querying Xcode through AppleScript can launch it, so check its process first.
@@ -74,10 +84,14 @@ while IFS= read -r proj_file; do
     proj_dir=$(cd "$proj_dir" && pwd -P) || continue
 
     if [[ "$abs_file_path" == "$proj_dir/"* ]]; then
+        xed_args=("${wait_args[@]}")
         if [[ -n "$line" ]]; then
-            exec xed "${wait_args[@]}" --line "$line" "$abs_file_path"
+            xed_args+=(--line "$line")
         fi
-        exec xed "${wait_args[@]}" "$abs_file_path"
+        if [[ ! -e "$abs_file_path" ]]; then
+            exec xed "${xed_args[@]}" --create "$abs_file_path" </dev/null
+        fi
+        exec xed "${xed_args[@]}" "$abs_file_path"
     fi
 done <<< "$open_xcode_projects"
 

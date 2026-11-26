@@ -70,6 +70,9 @@ remove that copy before creating the symlink.
 editor-in-chief path/to/file.cpp:42:5
 ```
 
+You can open a new file by passing its path in an existing directory.
+When routed to Xcode, the launcher asks `xed` to create an empty file.
+
 The script accepts `file`, `file:line`, and `file:line:column`, including the
 format passed by the Rust `editor-command` crate's `Editor::open_at` method.
 It also accepts the vi/emacs-style `+line` or `+line:column` argument before the
