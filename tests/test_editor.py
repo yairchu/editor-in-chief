@@ -27,14 +27,15 @@ class EditorRoutingTests(unittest.TestCase):
             command.write_text(contents)
             command.chmod(0o755)
 
-    def check_route(self, projects, target, editor, exit_code=0, suffix="", expected_args=None, wait=False, prefix_args=(), xcode_running=True, code_project=None, new_file=False):
+    def check_route(self, projects, target, editor, exit_code=0, suffix="", expected_args=None, wait=False, prefix_args=(), xcode_running=True, code_project=None, new_file=False, missing_parent=False):
         project_paths = [self.root / project for project in projects]
         for project in project_paths:
             project.mkdir(parents=True, exist_ok=True)
         target_path = self.root / target
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        if not new_file:
-            target_path.touch()
+        if not missing_parent:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            if not new_file:
+                target_path.touch()
         if editor == "code" and code_project is None:
             code_project = target_path.parent.relative_to(self.root)
         env = dict(
@@ -56,7 +57,7 @@ class EditorRoutingTests(unittest.TestCase):
             env=env, text=True, capture_output=True,
         )
         self.assertEqual(result.returncode, exit_code, result.stderr)
-        self.assertEqual((self.root / "xcode-query").exists(), xcode_running)
+        self.assertEqual((self.root / "xcode-query").exists(), xcode_running and not missing_parent)
         (self.root / "xcode-query").unlink(missing_ok=True)
         if expected_args is None:
             expected_args = [str(target_path.resolve())]
@@ -65,6 +66,18 @@ class EditorRoutingTests(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines(), [editor, *(["--wait"] if wait else []), *expected_args])
         if new_file:
             self.assertFalse(target_path.exists())
+        if missing_parent:
+            self.assertFalse(target_path.parent.exists())
+
+    def test_missing_parent_routes_to_fresh_without_creating_directories(self):
+        (self.root / "My Project").mkdir()
+        (self.root / "alias").symlink_to("My Project", target_is_directory=True)
+        self.check_route(
+            ["My Project/App.xcodeproj"], "alias/new folder/nested/proxy-rules.yaml",
+            "fresh", suffix=":42:5", expected_args=["{path}:42:5"], wait=True,
+            code_project="My Project", missing_parent=True,
+        )
+        self.assertFalse((self.root / "My Project/new folder").exists())
 
     def test_new_file_routes_through_canonical_parent(self):
         (self.root / "My Project").mkdir()

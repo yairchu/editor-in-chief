@@ -70,8 +70,11 @@ remove that copy before creating the symlink.
 editor-in-chief path/to/file.cpp:42:5
 ```
 
-You can open a new file by passing its path in an existing directory.
-When routed to Xcode, the launcher asks `xed` to create an empty file.
+You can open a new file by passing its path. If its parent directory is
+missing, the launcher opens the path in Fresh without creating directories.
+Fresh uses the Git worktree that contains the nearest existing directory,
+or starts in that directory if it is outside Git. When routed to Xcode, the
+launcher asks `xed` to create an empty file.
 
 The script accepts `file`, `file:line`, and `file:line:column`, including the
 format passed by the Rust `editor-command` crate's `Editor::open_at` method.

@@ -40,19 +40,27 @@ if [[ -z "$line" && ! -e "$file" ]]; then
 fi
 if [[ -e "$file" || -L "$file" || "$file" == */ ]]; then
     abs_file_path=$(realpath -- "$file") || exit 1
+    project_dir=$(dirname -- "$abs_file_path")
 else
-    # macOS realpath requires the final component to exist.
-    parent_dir=$(realpath -- "$(dirname -- "$file")") || exit 1
-    if [[ ! -d "$parent_dir" ]]; then
-        printf 'Not a directory: %s\n' "$parent_dir" >&2
+    # Resolve the existing portion and keep the missing components for Fresh.
+    parent_dir=$(dirname -- "$file")
+    missing_path="/${file##*/}"
+    while [[ ! -e "$parent_dir" && ! -L "$parent_dir" ]]; do
+        missing_path="/${parent_dir##*/}$missing_path"
+        parent_dir=$(dirname -- "$parent_dir")
+    done
+    project_dir=$(realpath -- "$parent_dir") || exit 1
+    if [[ ! -d "$project_dir" ]]; then
+        printf 'Not a directory: %s\n' "$project_dir" >&2
         exit 1
     fi
-    abs_file_path="${parent_dir%/}/${file##*/}"
+    abs_file_path="${project_dir%/}$missing_path"
 fi
+file_dir=$(dirname -- "$abs_file_path")
 
 open_xcode_projects=""
 # Querying Xcode through AppleScript can launch it, so check its process first.
-if pgrep -x Xcode >/dev/null; then
+if [[ -d "$file_dir" ]] && pgrep -x Xcode >/dev/null; then
     open_xcode_projects=$( osascript -e '
 tell application "Xcode"
     set res to {}
@@ -101,11 +109,10 @@ if [[ -n "$line" ]]; then
     [[ -z "$column" ]] || position="$position:$column"
 fi
 
-project_dir=$(dirname "$abs_file_path")
 git_root=$(git -C "$project_dir" rev-parse --show-toplevel 2>/dev/null) &&
     project_dir=$(realpath "$git_root")
 
-if command -v code >/dev/null && pgrep -f '/Visual Studio Code\.app/Contents/MacOS/' >/dev/null; then
+if [[ -d "$file_dir" ]] && command -v code >/dev/null && pgrep -f '/Visual Studio Code\.app/Contents/MacOS/' >/dev/null; then
     # The configured title exposes a full path in the live local workspace
     # section of --status. Folder basenames alone cannot identify a project.
     while IFS= read -r status_line; do
