@@ -1,3 +1,5 @@
+import fcntl
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -295,6 +297,67 @@ esac
         (self.root / "Actual").mkdir()
         (self.root / "Linked").symlink_to(self.root / "Actual", target_is_directory=True)
         self.check_route(["Linked/App.xcodeproj"], "Actual/main.cpp", "xed")
+
+    def test_fresh_reuses_file_owner_and_directory_daemon(self):
+        project = self.root / "Existing project"
+        project.mkdir()
+        target = project / "one.txt"
+        target.touch()
+        runtime = self.root / "runtime"
+        sockets = runtime / "fresh"
+        sockets.mkdir(parents=True)
+        (sockets / "manual.pid").write_text("1234\n")
+        recovery = self.root / "recovery"
+        locks = recovery / "open"
+        locks.mkdir(parents=True)
+        digest = hashlib.sha256(os.fsencode(target)).hexdigest()
+        lock_path = locks / f"{digest[:16]}.lock"
+        lock_path.write_text(f"1234\n{target}")
+        (self.bin / "fresh").write_text("""#!/bin/bash
+case "$*" in
+    '--cmd daemon list')
+        printf 'Running daemons:\n  manual\n  %s  (name: by-directory)\n' "$TEST_PROJECT"
+        ;;
+    '--cmd config paths')
+        printf '  recovery/:    %s\n' "$TEST_RECOVERY"
+        ;;
+    *) printf '%s\n' "$@" ;;
+esac
+""")
+        env = dict(
+            os.environ, PATH=f"{self.bin}:/usr/bin:/bin",
+            XDG_RUNTIME_DIR=str(runtime), TEST_PROJECT=str(project),
+            TEST_RECOVERY=str(recovery), TEST_XCODE_RUNNING="1", TEST_CODE_RUNNING="1",
+        )
+
+        def run_editor(*args):
+            return subprocess.check_output([str(SCRIPT), *args], env=env, text=True).splitlines()
+
+        with lock_path.open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(run_editor("--wait", f"{target}:7:3"), [
+                "--cmd", "daemon", "open-file", "manual", f"{target}:7:3", "--wait",
+            ])
+            cmux = self.bin / "cmux"
+            cmux.write_text("""#!/bin/bash
+[[ "$1" == --json ]] || exit 2
+/bin/sh -c "${!#}" >&2
+printf '{"workspace_id":"workspace-id","surface_id":"surface-id"}\n'
+""")
+            cmux.chmod(0o755)
+            env["HOME"] = str(self.root)
+            result = subprocess.run(
+                [str(SCRIPT), str(target)], env=env, text=True, capture_output=True, check=True,
+            )
+            self.assertEqual(result.stderr.splitlines(), ["-a", "manual"])
+            self.assertEqual(result.stdout.splitlines(), [
+                "--cmd", "daemon", "open-file", "manual", str(target),
+            ])
+            cmux.unlink()
+        self.assertEqual(run_editor(str(target)), [
+            "--cmd", "daemon", "open-file", "by-directory", str(target),
+        ])
+        self.assertEqual(run_editor(str(project)), ["-a", "by-directory"])
 
     def test_editor_failure_is_preserved(self):
         for projects, editor in [(["App/App.xcodeproj"], "xed"), ([], "code")]:

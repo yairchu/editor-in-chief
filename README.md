@@ -6,10 +6,16 @@ Xcode detection recognizes CMake `build` and JUCE `Builds/MacOSX` layouts.
 For VS Code and Fresh, a project's identity is the Git worktree root or, for
 files outside Git, the file's containing directory.
 
-With the cmux CLI on PATH, the launcher starts Fresh in a new tab in the active
-pane and focuses that tab on subsequent opens for the same project. Tab reuse
-applies to Fresh sessions launched by this script. Without the cmux CLI, Fresh
-opens in the current terminal. Check the available commands with:
+When routed to Fresh, the launcher first checks whether a running daemon holds
+the file's Fresh 0.5.9 lock. It can also reuse a daemon whose workspace path
+Fresh lists for the project or requested folder. Named daemons without a
+matching file lock or a listed workspace path cannot be identified by folder.
+
+With the cmux CLI on PATH, the launcher focuses its cached tab for the selected
+daemon or opens a tab and attaches to it. Without cmux, existing daemons receive
+file requests directly, while folder requests attach in the current terminal.
+If there is no matching daemon, the launcher starts Fresh in a cmux tab or
+in the current terminal. Check the available commands with:
 
 ```sh
 command -v xed code fresh cmux realpath

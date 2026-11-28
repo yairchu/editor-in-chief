@@ -133,17 +133,94 @@ if ! $directory_arg && [[ -d "$file_dir" ]] && command -v code >/dev/null && pgr
 fi
 
 cd "$project_dir" || exit 1
-if ! command -v cmux >/dev/null; then
-    exec fresh "${wait_args[@]}" "$position"
-fi
 fresh_bin=$(command -v fresh) || { echo "Fresh is required on PATH" >&2; exit 1; }
 
-# Use one named daemon per canonical project directory, including worktrees.
+# Use one named daemon per canonical project directory when Fresh has no match.
 digest=$(printf '%s' "$project_dir" | shasum -a 256) || exit 1
 session="eci-${digest:0:20}"
+# Fresh lists directory daemons as "PATH  (name: ID)" and named daemons as "ID".
+fresh_daemons() {
+    local row id workspace name_pattern='^(/.*)  \(name: ([^()]+)\)$'
+    while IFS= read -r row; do
+        [[ "$row" == "  "* ]] || continue
+        row="${row#  }"
+        id="$row"
+        workspace=""
+        if [[ "$row" =~ $name_pattern ]]; then
+            id="${BASH_REMATCH[2]}"
+            workspace="${BASH_REMATCH[1]}"
+        fi
+        [[ -z "$id" || "$id" == -* || "$id" == */* || "$id" == *$'\t'* ]] && continue
+        printf '%s\t%s\n' "$id" "$workspace"
+    done < <("$fresh_bin" --cmd daemon list 2>/dev/null)
+}
+
+fresh_file_owner() {
+    local recovery_dir digest
+    recovery_dir=$("$fresh_bin" --cmd config paths 2>/dev/null |
+        sed -n 's/^  recovery\/:    //p')
+    [[ -n "$recovery_dir" ]] || return 1
+    digest=$(printf '%s' "$abs_file_path" | shasum -a 256) || return 1
+
+    # Fresh 0.5.9 stores the PID and canonical path under a held flock.
+    # An unlocked file can be left behind after a crash.
+    /usr/bin/perl -MFcntl=:flock -MErrno=EWOULDBLOCK -e '
+        open my $lock, "<", $ARGV[0] or exit 1;
+        exit 1 if flock($lock, LOCK_SH | LOCK_NB) || $! != EWOULDBLOCK;
+        chomp(my $pid = <$lock> // "");
+        local $/;
+        my $path = <$lock> // "";
+        print "$pid\n" if $pid =~ /\A[1-9][0-9]*\z/ && $path eq $ARGV[1];
+    ' "$recovery_dir/open/${digest:0:16}.lock" "$abs_file_path"
+}
+
+discover_fresh_daemon() {
+    local candidate workspace owner="" pid folder_match="" socket_dir
+    local managed_match=""
+    IFS=$'\t' read -r candidate workspace || return 1
+    socket_dir="${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/fresh}"
+    socket_dir="${socket_dir:-/tmp/fresh-$UID}"
+    if ! $directory_arg && [[ -f "$abs_file_path" ]]; then
+        owner=$(fresh_file_owner)
+    fi
+
+    while :; do
+        if [[ -n "$owner" ]] && pid=$(cat "$socket_dir/$candidate.pid" 2>/dev/null) &&
+            [[ "$pid" == "$owner" ]]; then
+            printf '%s\n' "$candidate"
+            return
+        fi
+        if [[ "$workspace" == "$project_dir" ]]; then
+            folder_match="$candidate"
+        elif [[ "$candidate" == "$session" ]]; then
+            managed_match="$candidate"
+        fi
+        IFS=$'\t' read -r candidate workspace || break
+    done
+    local match="${folder_match:-$managed_match}"
+    [[ -n "$match" ]] && printf '%s\n' "$match"
+}
+
+existing_session=$(discover_fresh_daemon < <(fresh_daemons))
+session="${existing_session:-$session}"
+if ! command -v cmux >/dev/null; then
+    if [[ -z "$existing_session" ]]; then
+        exec "$fresh_bin" "${wait_args[@]}" "$position"
+    fi
+    if $directory_arg; then
+        exec "$fresh_bin" -a "$session"
+    fi
+    exec "$fresh_bin" --cmd daemon open-file "$session" "$position" "${wait_args[@]}"
+fi
+
 state_dir="$HOME/Library/Caches/editor-in-chief"
 (umask 077; mkdir -p "$state_dir") || exit 1
-tab_file="$state_dir/$session"
+if [[ "$session" =~ ^eci-[0-9a-f]{20}$ ]]; then
+    tab_file="$state_dir/$session"
+else
+    digest=$(printf '%s' "$session" | shasum -a 256) || exit 1
+    tab_file="$state_dir/daemon-${digest:0:20}"
+fi
 lock_file="$tab_file.lock"
 
 # Serialize tab creation, then release the lock before any --wait request.
@@ -160,7 +237,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 daemon_running() {
-    fresh --cmd daemon list | grep -Fxq "  $session"
+    fresh_daemons | cut -f 1 | grep -Fxq -- "$session"
 }
 
 if ! { read -r workspace surface < "$tab_file" &&
@@ -172,7 +249,7 @@ if ! { read -r workspace surface < "$tab_file" &&
         local escaped="'\\''"
         printf "'%s'" "${1//\'/$escaped}"
     }
-    launch="cd $(shell_quote "$project_dir") && exec $(shell_quote "$fresh_bin") -a $session"
+    launch="cd $(shell_quote "$project_dir") && exec $(shell_quote "$fresh_bin") -a $(shell_quote "$session")"
     tab=$(cmux --json --id-format uuids new-surface --focus true --command "$launch") || exit 1
     workspace=$(printf '%s' "$tab" | plutil -extract workspace_id raw -o - -) || exit 1
     surface=$(printf '%s' "$tab" | plutil -extract surface_id raw -o - -) || exit 1
@@ -194,4 +271,4 @@ if $directory_arg; then
     # The workspace is already open in the focused tab.
     exit 0
 fi
-exec fresh --cmd daemon open-file "$session" "$position" "${wait_args[@]}"
+exec "$fresh_bin" --cmd daemon open-file "$session" "$position" "${wait_args[@]}"
