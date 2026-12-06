@@ -226,7 +226,7 @@ class EditorRoutingTests(unittest.TestCase):
         project.mkdir()
         subprocess.run(["git", "init", "-q", str(project)], check=True)
         first = project / "one.txt"
-        second = project / "src" / "two.txt"
+        second = project / "src" / 'two "draft".md'
         second.parent.mkdir()
         first.touch()
         second.touch()
@@ -254,7 +254,19 @@ case "$1 $2 $3" in
                                 printf '  %s\n' "$(cat "$TEST_LOG.daemon")" ;;
     '--cmd daemon open-file') [[ "$4" == "$(cat "$TEST_LOG.daemon")" ]] || exit 2
                              shift 4
-                             printf 'open %s\n' "$@" >> "$TEST_LOG" ;;
+                             printf 'open %s\n' "$@" >> "$TEST_LOG"
+                             if [[ "$TEST_WAIT_FOR_SOURCE" == 1 && "$2" == --wait ]]; then
+                                 until [[ -e "$TEST_LOG.source" ]]; do sleep 0.05; done
+                             fi ;;
+    '--cmd script run') [[ "$4" == --session && "$5" == "$(cat "$TEST_LOG.daemon")" ]] || exit 2
+                        cat > "$TEST_LOG.script"
+                        if [[ ! -e "$TEST_LOG.polled" ]]; then
+                            touch "$TEST_LOG.polled"
+                            echo false
+                        else
+                            touch "$TEST_LOG.source"
+                            echo true
+                        fi ;;
 esac
 """,
         }.items():
@@ -276,6 +288,23 @@ esac
             "focus-panel --workspace workspace-id --panel surface-id",
             f"open {second}:7:3", "open --wait",
         ])
+
+        run_editor("--markdown-mode", "source", f"{second}:7:3")
+        self.assertTrue(Path(f"{log}.source").exists())
+        script = Path(f"{log}.script").read_text()
+        self.assertIn(r'two \"draft\".md', script)
+        self.assertIn('editor.runCommand("Markdown: Source Mode")', script)
+
+        Path(f"{log}.source").unlink()
+        ps = self.bin / "ps"
+        ps.write_text('#!/bin/bash\nprintf "1 /some path/git-mediate\\n"\n')
+        ps.chmod(0o755)
+        run_editor("--markdown-mode", "default", str(second))
+        self.assertFalse(Path(f"{log}.source").exists())
+        env["TEST_WAIT_FOR_SOURCE"] = "1"
+        run_editor("--wait", "+7:3", str(second))
+        self.assertTrue(Path(f"{log}.source").exists())
+        self.assertEqual(log.read_text().splitlines()[-2:], [f"open {second}:7:3", "open --wait"])
 
         Path(f"{log}.stale-tab").touch()
         run_editor(str(first))

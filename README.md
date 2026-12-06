@@ -104,6 +104,14 @@ runs in the current terminal, the script returns when Fresh exits.
 editor-in-chief --wait path/to/file.cpp:42:5
 ```
 
+Use `--markdown-mode source` to open a `.md` or `.markdown` file in Fresh's
+Source mode when using a daemon, including through cmux. The default
+`--markdown-mode auto` requests Source mode when `git-mediate` is a parent
+process. Use `--markdown-mode default` to let Fresh choose its normal view
+even from `git-mediate`. The override uses Fresh 0.5.10's scripting CLI and
+the English **Markdown: Source Mode** palette command. A standalone Fresh
+launch uses Fresh's normal view.
+
 For tools that need editing to finish before continuing, such as Git when editing
 a commit message, include `--wait` in the editor setting:
 

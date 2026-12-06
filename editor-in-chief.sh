@@ -1,11 +1,19 @@
 #!/bin/bash
 
 wait_args=()
+markdown_mode=auto
 line=""
 column=""
 while [[ $# -gt 1 ]]; do
     if [[ "$1" == "--wait" ]]; then
         wait_args=(--wait)
+    elif [[ "$1" == "--markdown-mode" ]]; then
+        if (( $# < 3 )); then
+            printf '%s\n' '--markdown-mode needs a mode and a file argument.' >&2
+            exit 1
+        fi
+        markdown_mode="$2"
+        shift
     elif [[ "$1" =~ ^\+([0-9]+)(:([0-9]+))?$ ]]; then
         # Position in the vi/emacs style: +line or +line:column
         line="${BASH_REMATCH[1]}"
@@ -17,7 +25,7 @@ while [[ $# -gt 1 ]]; do
 done
 
 if [ "$1" == "" ] || [ "$1" == "--help" ]; then
-    echo "Usage: $0 [--wait] [+line[:column]] <file>[:line[:column]]"
+    echo "Usage: $0 [--wait] [--markdown-mode auto|source|default] [+line[:column]] <file>[:line[:column]]"
     echo "       $0 <directory>"
     echo
     echo "editor-in-chief.sh opens the file in Xcode if it is in an open Xcode project,"
@@ -27,6 +35,11 @@ if [ "$1" == "" ] || [ "$1" == "--help" ]; then
     echo "Use --wait to wait until the file is closed before returning."
     exit 1
 fi
+
+case "$markdown_mode" in
+    auto|source|default) ;;
+    *) printf 'Invalid Markdown mode: %s\n' "$markdown_mode" >&2; exit 1 ;;
+esac
 
 file="$1"
 # Prefer a literal existing filename when its suffix looks like a position.
@@ -135,6 +148,53 @@ fi
 cd "$project_dir" || exit 1
 fresh_bin=$(command -v fresh) || { echo "Fresh is required on PATH" >&2; exit 1; }
 
+called_by_git_mediate() {
+    local ancestor="$PPID" parent executable
+    while [[ "$ancestor" =~ ^[0-9]+$ ]] && (( ancestor > 1 )); do
+        read -r parent executable < <(ps -p "$ancestor" -o ppid= -o comm= 2>/dev/null) || return 1
+        [[ "${executable##*/}" == git-mediate ]] && return 0
+        ancestor="$parent"
+    done
+    return 1
+}
+
+markdown_source=false
+if ! $directory_arg && [[ "$abs_file_path" == *.md || "$abs_file_path" == *.markdown ]]; then
+    if [[ "$markdown_mode" == source ]] ||
+        { [[ "$markdown_mode" == auto ]] && called_by_git_mediate; }; then
+        markdown_source=true
+    fi
+fi
+
+switch_markdown_to_source() {
+    local path_json result deadline=$((SECONDS + 3))
+    path_json=$(/usr/bin/perl -MJSON::PP -MEncode -e '
+        print JSON::PP->new->ascii->allow_nonref->encode(decode("UTF-8", $ARGV[0]))
+    ' "$abs_file_path") || return 1
+    while (( SECONDS < deadline )); do
+        result=$("$fresh_bin" --cmd script run --session "$session" - 2>/dev/null <<EOF
+if (editor.getBufferPath(editor.getActiveBufferId()) !== $path_json) return false;
+return await editor.runCommand("Markdown: Source Mode");
+EOF
+        ) && [[ "$result" == true ]] && return 0
+        sleep 0.1
+    done
+    printf 'Fresh could not switch %s to Markdown Source mode.\n' "$abs_file_path" >&2
+}
+
+open_fresh_file() {
+    if ! $markdown_source; then
+        exec "$fresh_bin" --cmd daemon open-file "$session" "$position" "${wait_args[@]}"
+    fi
+    if (( ${#wait_args[@]} )); then
+        # The open request returns when the file closes, so check focus alongside it.
+        switch_markdown_to_source &
+        exec "$fresh_bin" --cmd daemon open-file "$session" "$position" "${wait_args[@]}"
+    fi
+    "$fresh_bin" --cmd daemon open-file "$session" "$position" || return $?
+    switch_markdown_to_source
+}
+
 # Use one named daemon per canonical project directory when Fresh has no match.
 digest=$(printf '%s' "$project_dir" | shasum -a 256) || exit 1
 session="eci-${digest:0:20}"
@@ -205,12 +265,16 @@ existing_session=$(discover_fresh_daemon < <(fresh_daemons))
 session="${existing_session:-$session}"
 if ! command -v cmux >/dev/null; then
     if [[ -z "$existing_session" ]]; then
+        if $markdown_source; then
+            printf 'Markdown Source mode requires a Fresh daemon. Opening %s with Fresh defaults.\n' "$abs_file_path" >&2
+        fi
         exec "$fresh_bin" "${wait_args[@]}" "$position"
     fi
     if $directory_arg; then
         exec "$fresh_bin" -a "$session"
     fi
-    exec "$fresh_bin" --cmd daemon open-file "$session" "$position" "${wait_args[@]}"
+    open_fresh_file
+    exit $?
 fi
 
 state_dir="$HOME/Library/Caches/editor-in-chief"
@@ -271,4 +335,4 @@ if $directory_arg; then
     # The workspace is already open in the focused tab.
     exit 0
 fi
-exec "$fresh_bin" --cmd daemon open-file "$session" "$position" "${wait_args[@]}"
+open_fresh_file
