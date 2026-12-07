@@ -1,6 +1,7 @@
 # editor-in-chief
 
-On macOS, open files in Xcode when they belong to an open Xcode project, then
+On macOS, ordinary Markdown opens in cmux when available. For other requests,
+open files in Xcode when they belong to an open Xcode project, then
 in VS Code when the project is already open there, and otherwise in Fresh.
 Xcode detection recognizes CMake `build` and JUCE `Builds/MacOSX` layouts.
 For VS Code and Fresh, a project's identity is the Git worktree root or, for
@@ -103,6 +104,11 @@ runs in the current terminal, the script returns when Fresh exits.
 ```sh
 editor-in-chief --wait path/to/file.cpp:42:5
 ```
+
+Existing `.md` and `.markdown` files open in cmux when the mode is `auto`,
+there is no line or column target, `--wait` is absent, and the caller is outside
+`git-mediate`. If cmux cannot open the file, the launcher uses its usual editor
+routing.
 
 Use `--markdown-mode source` to open a `.md` or `.markdown` file in Fresh's
 Source mode when using a daemon, including through cmux. The default

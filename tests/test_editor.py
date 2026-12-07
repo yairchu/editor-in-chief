@@ -234,6 +234,11 @@ class EditorRoutingTests(unittest.TestCase):
         for name, contents in {
             "cmux": """#!/bin/bash
 case "$1" in
+    open)
+        [[ $# == 4 && "$2 $3" == "--focus true" ]] || exit 2
+        printf 'cmux open %s\n' "$4" >> "$TEST_LOG"
+        [[ ! -e "$TEST_LOG.fail-open" ]]
+        ;;
     --json)
         [[ $# == 8 && "${*:2:6}" == "--id-format uuids new-surface --focus true --command" ]] || exit 2
         printf 'tab\n' >> "$TEST_LOG"
@@ -289,6 +294,17 @@ esac
             f"open {second}:7:3", "open --wait",
         ])
 
+        run_editor(str(second))
+        self.assertEqual(log.read_text().splitlines()[-1], f"cmux open {second}")
+        Path(f"{log}.fail-open").touch()
+        run_editor(str(second))
+        self.assertEqual(log.read_text().splitlines()[-3:], [
+            f"cmux open {second}",
+            "focus-panel --workspace workspace-id --panel surface-id",
+            f"open {second}",
+        ])
+        Path(f"{log}.fail-open").unlink()
+
         run_editor("--markdown-mode", "source", f"{second}:7:3")
         self.assertTrue(Path(f"{log}.source").exists())
         script = Path(f"{log}.script").read_text()
@@ -301,6 +317,15 @@ esac
         ps.chmod(0o755)
         run_editor("--markdown-mode", "default", str(second))
         self.assertFalse(Path(f"{log}.source").exists())
+        self.assertEqual(log.read_text().splitlines()[-1], f"open {second}")
+        log.write_text("")
+        run_editor(str(second))
+        self.assertTrue(Path(f"{log}.source").exists())
+        self.assertEqual(log.read_text().splitlines(), [
+            "focus-panel --workspace workspace-id --panel surface-id",
+            f"open {second}",
+        ])
+        Path(f"{log}.source").unlink()
         env["TEST_WAIT_FOR_SOURCE"] = "1"
         run_editor("--wait", "+7:3", str(second))
         self.assertTrue(Path(f"{log}.source").exists())

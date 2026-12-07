@@ -30,6 +30,7 @@ if [ "$1" == "" ] || [ "$1" == "--help" ]; then
     echo
     echo "editor-in-chief.sh opens the file in Xcode if it is in an open Xcode project,"
     echo "then in Visual Studio Code if the project is open there, or in Fresh."
+    echo "Ordinary Markdown opens in cmux when available."
     echo "Directory arguments open a Fresh workspace."
     echo "Xcode supports line selection. Visual Studio Code and Fresh support line and column."
     echo "Use --wait to wait until the file is closed before returning."
@@ -79,6 +80,28 @@ else
     file_dir=$(dirname -- "$abs_file_path")
     git_root=$(git -C "$project_dir" rev-parse --show-toplevel 2>/dev/null) &&
         project_dir=$(realpath "$git_root")
+fi
+
+called_by_git_mediate() {
+    local ancestor="$PPID" parent executable
+    while [[ "$ancestor" =~ ^[0-9]+$ ]] && (( ancestor > 1 )); do
+        read -r parent executable < <(ps -p "$ancestor" -o ppid= -o comm= 2>/dev/null) || return 1
+        [[ "${executable##*/}" == git-mediate ]] && return 0
+        ancestor="$parent"
+    done
+    return 1
+}
+
+markdown_source=false
+if ! $directory_arg && [[ "$abs_file_path" == *.md || "$abs_file_path" == *.markdown ]]; then
+    if [[ "$markdown_mode" == source ]] ||
+        { [[ "$markdown_mode" == auto ]] && called_by_git_mediate; }; then
+        markdown_source=true
+    elif [[ "$markdown_mode" == auto && -z "$line" && -f "$abs_file_path" ]] &&
+        (( ${#wait_args[@]} == 0 )) && command -v cmux >/dev/null &&
+        cmux open --focus true "$abs_file_path" >/dev/null 2>&1; then
+        exit 0
+    fi
 fi
 
 open_xcode_projects=""
@@ -147,24 +170,6 @@ fi
 
 cd "$project_dir" || exit 1
 fresh_bin=$(command -v fresh) || { echo "Fresh is required on PATH" >&2; exit 1; }
-
-called_by_git_mediate() {
-    local ancestor="$PPID" parent executable
-    while [[ "$ancestor" =~ ^[0-9]+$ ]] && (( ancestor > 1 )); do
-        read -r parent executable < <(ps -p "$ancestor" -o ppid= -o comm= 2>/dev/null) || return 1
-        [[ "${executable##*/}" == git-mediate ]] && return 0
-        ancestor="$parent"
-    done
-    return 1
-}
-
-markdown_source=false
-if ! $directory_arg && [[ "$abs_file_path" == *.md || "$abs_file_path" == *.markdown ]]; then
-    if [[ "$markdown_mode" == source ]] ||
-        { [[ "$markdown_mode" == auto ]] && called_by_git_mediate; }; then
-        markdown_source=true
-    fi
-fi
 
 switch_markdown_to_source() {
     local path_json result deadline=$((SECONDS + 3))
